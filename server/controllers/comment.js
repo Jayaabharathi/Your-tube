@@ -117,12 +117,24 @@ export const editcomment = async (req, res) => {
 export const translateComment = async (req, res) => {
   try {
     const { text, targetLang } = req.body;
-    const response = await fetch(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${targetLang}&dt=t&q=${encodeURIComponent(text)}`);
-    const data = await response.json();
-    const translatedText = data[0].map((item) => item[0]).join("");
-    res.status(200).json({ translatedText });
+    
+    // Dynamically import axios to prevent any missing global import issues at the top of the file
+    const axios = (await import('axios')).default;
+    
+    const response = await axios.get(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${targetLang}&dt=t&q=${encodeURIComponent(text)}`, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+      }
+    });
+    
+    if (response.data && response.data[0]) {
+      const translatedText = response.data[0].map((item) => item[0]).join("");
+      res.status(200).json({ translatedText });
+    } else {
+      throw new Error("Invalid response format from translation API");
+    }
   } catch (error) {
-    console.error(error);
+    console.error("Translation blocked by API provider:", error.message);
     res.status(500).json({ message: "Translation failed" });
   }
 };
