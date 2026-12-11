@@ -111,7 +111,8 @@ export const editcomment = async (req, res) => {
   );
   res.status(200).json(updated);
 };
-const TRANSLATE_TIMEOUT_MS = 6000;
+const GOOGLE_TIMEOUT_MS = 3500;
+const FALLBACK_TIMEOUT_MS = 4000;
 const TRANSLATE_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
@@ -137,61 +138,65 @@ export const translateComment = async (req, res) => {
   const trimmedLang = targetLang.trim();
   const axios = (await import("axios")).default;
 
-  const providers = [
-    async () => {
-      const response = await axios.get(
-        `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(trimmedLang)}&dt=t&q=${encodeURIComponent(trimmedText)}`,
-        {
-          timeout: TRANSLATE_TIMEOUT_MS,
-          headers: { "User-Agent": TRANSLATE_USER_AGENT },
-        }
-      );
-      if (Array.isArray(response.data?.[0])) {
-        const translated = response.data[0]
-          .map((item) => (Array.isArray(item) && typeof item[0] === "string" ? item[0] : ""))
-          .join("");
-        if (translated) return translated;
+  const translateViaGoogle = async () => {
+    const response = await axios.get(
+      `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(trimmedLang)}&dt=t&q=${encodeURIComponent(trimmedText)}`,
+      {
+        timeout: GOOGLE_TIMEOUT_MS,
+        headers: { "User-Agent": TRANSLATE_USER_AGENT },
       }
-      throw new Error("Invalid Google Translate response");
-    },
-    async () => {
-      const response = await axios.get(
-        `https://lingva.ml/api/v1/auto/${encodeURIComponent(trimmedLang)}/${encodeURIComponent(trimmedText)}`,
-        { timeout: TRANSLATE_TIMEOUT_MS }
-      );
-      if (typeof response.data?.translation === "string" && response.data.translation) {
-        return response.data.translation;
-      }
-      throw new Error("Invalid Lingva response");
-    },
-    async () => {
-      const sourceLang = inferSourceLang(trimmedText, trimmedLang);
-      if (sourceLang === trimmedLang) return trimmedText;
-      const response = await axios.get(
-        `https://api.mymemory.translated.net/get?q=${encodeURIComponent(trimmedText)}&langpair=${encodeURIComponent(`${sourceLang}|${trimmedLang}`)}`,
-        { timeout: TRANSLATE_TIMEOUT_MS }
-      );
-      if (
-        response.data?.responseStatus === 200 &&
-        typeof response.data?.responseData?.translatedText === "string" &&
-        response.data.responseData.translatedText
-      ) {
-        return response.data.responseData.translatedText;
-      }
-      throw new Error("Invalid MyMemory response");
-    },
-  ];
+    );
+    if (Array.isArray(response.data?.[0])) {
+      const translated = response.data[0]
+        .map((item) => (Array.isArray(item) && typeof item[0] === "string" ? item[0] : ""))
+        .join("");
+      if (translated) return translated;
+    }
+    throw new Error("Invalid Google Translate response");
+  };
 
-  const errors = [];
-  for (const translate of providers) {
+  const translateViaLingva = async () => {
+    const safeText = trimmedText.replace(/\//g, " ");
+    const response = await axios.get(
+      `https://lingva.ml/api/v1/auto/${encodeURIComponent(trimmedLang)}/${encodeURIComponent(safeText)}`,
+      { timeout: FALLBACK_TIMEOUT_MS }
+    );
+    if (typeof response.data?.translation === "string" && response.data.translation) {
+      return response.data.translation;
+    }
+    throw new Error("Invalid Lingva response");
+  };
+
+  const translateViaMyMemory = async () => {
+    const sourceLang = inferSourceLang(trimmedText, trimmedLang);
+    if (sourceLang === trimmedLang) return trimmedText;
+    const response = await axios.get(
+      `https://api.mymemory.translated.net/get?q=${encodeURIComponent(trimmedText)}&langpair=${encodeURIComponent(`${sourceLang}|${trimmedLang}`)}`,
+      { timeout: FALLBACK_TIMEOUT_MS }
+    );
+    if (
+      response.data?.responseStatus === 200 &&
+      typeof response.data?.responseData?.translatedText === "string" &&
+      response.data.responseData.translatedText
+    ) {
+      return response.data.responseData.translatedText;
+    }
+    throw new Error("Invalid MyMemory response");
+  };
+
+  try {
+    const translatedText = await translateViaGoogle();
+    return res.status(200).json({ translatedText });
+  } catch (googleErr) {
     try {
-      const translatedText = await translate();
+      const translatedText = await Promise.any([
+        translateViaLingva(),
+        translateViaMyMemory(),
+      ]);
       return res.status(200).json({ translatedText });
-    } catch (error) {
-      errors.push(error?.message || String(error));
+    } catch (fallbackErr) {
+      console.error("All translation providers failed:", googleErr?.message, fallbackErr);
+      return res.status(500).json({ message: "Translation failed" });
     }
   }
-
-  console.error("All translation providers failed:", errors);
-  return res.status(500).json({ message: "Translation failed" });
 };

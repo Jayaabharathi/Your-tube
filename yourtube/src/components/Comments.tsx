@@ -26,6 +26,7 @@ const Comments = ({ videoId }: { videoId: string }) => {
   const [newComment, setNewComment] = useState("");
   const [loading, setLoading] = useState(true);
   const [translations, setTranslations] = useState<Record<string, string>>({});
+  const [translatingId, setTranslatingId] = useState<string | null>(null);
 
   useEffect(() => {
     loadComments();
@@ -101,23 +102,51 @@ const Comments = ({ videoId }: { videoId: string }) => {
 
   const handleTranslate = async (text: string, lang: string, commentId: string) => {
     if (!lang) return;
+    setTranslatingId(commentId);
     try {
-      const res = await axios.post("/api/translate", {
-        text,
-        targetLang: lang,
-      });
-      setTranslations((prev) => ({ ...prev, [commentId]: res.data.translatedText }));
-    } catch (vercelErr) {
+      try {
+        const res = await axios.post("/api/translate", {
+          text,
+          targetLang: lang,
+        });
+        setTranslations((prev) => ({ ...prev, [commentId]: res.data.translatedText }));
+        return;
+      } catch (vercelErr) {
+        console.warn("Vercel translate failed, trying backend:", vercelErr);
+      }
+
       try {
         const res = await axiosInstance.post("/comment/translate", {
           text,
           targetLang: lang,
         });
         setTranslations((prev) => ({ ...prev, [commentId]: res.data.translatedText }));
+        return;
       } catch (backendErr) {
-        console.error("Translation failed", vercelErr, backendErr);
+        console.warn("Backend translate failed, trying browser fallback:", backendErr);
+      }
+
+      try {
+        const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(lang)}&dt=t&q=${encodeURIComponent(text)}`;
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (Array.isArray(data?.[0])) {
+          const translatedText = data[0]
+            .map((item: unknown) => (Array.isArray(item) && typeof item[0] === "string" ? item[0] : ""))
+            .join("");
+          if (translatedText) {
+            setTranslations((prev) => ({ ...prev, [commentId]: translatedText }));
+            return;
+          }
+        }
+        throw new Error("Invalid browser translation response");
+      } catch (browserErr) {
+        console.error("Translation failed across all paths", browserErr);
         alert("Translation failed");
       }
+    } finally {
+      setTranslatingId((prev) => (prev === commentId ? null : prev));
     }
   };
 
@@ -175,6 +204,10 @@ const Comments = ({ videoId }: { videoId: string }) => {
 
             <p className="mt-1 text-sm md:text-base leading-relaxed">{comment.commentbody}</p>
             
+            {translatingId === comment._id && (
+              <p className="mt-1 text-xs text-muted-foreground">Translating...</p>
+            )}
+
             {translations[comment._id] && (
               <p className="mt-1 text-sm text-blue-600 dark:text-blue-400 font-medium bg-blue-50 dark:bg-blue-900/20 p-2 rounded-md">
                 Translated: {translations[comment._id]}

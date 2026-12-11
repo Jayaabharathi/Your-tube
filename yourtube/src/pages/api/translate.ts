@@ -1,7 +1,8 @@
 import axios from "axios";
 import type { NextApiRequest, NextApiResponse } from "next";
 
-const REQUEST_TIMEOUT_MS = 6000;
+const GOOGLE_TIMEOUT_MS = 3500;
+const FALLBACK_TIMEOUT_MS = 4000;
 const BROWSER_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
@@ -17,7 +18,7 @@ function inferSourceLang(text: string, targetLang: string): string {
 async function translateViaGoogle(text: string, targetLang: string): Promise<string> {
   const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(text)}`;
   const response = await axios.get(url, {
-    timeout: REQUEST_TIMEOUT_MS,
+    timeout: GOOGLE_TIMEOUT_MS,
     headers: { "User-Agent": BROWSER_USER_AGENT },
   });
 
@@ -31,8 +32,9 @@ async function translateViaGoogle(text: string, targetLang: string): Promise<str
 }
 
 async function translateViaLingva(text: string, targetLang: string): Promise<string> {
-  const url = `https://lingva.ml/api/v1/auto/${encodeURIComponent(targetLang)}/${encodeURIComponent(text)}`;
-  const response = await axios.get(url, { timeout: REQUEST_TIMEOUT_MS });
+  const safeText = text.replace(/\//g, " ");
+  const url = `https://lingva.ml/api/v1/auto/${encodeURIComponent(targetLang)}/${encodeURIComponent(safeText)}`;
+  const response = await axios.get(url, { timeout: FALLBACK_TIMEOUT_MS });
   if (typeof response.data?.translation === "string" && response.data.translation) {
     return response.data.translation;
   }
@@ -45,7 +47,7 @@ async function translateViaMyMemory(text: string, targetLang: string): Promise<s
     return text;
   }
   const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(`${sourceLang}|${targetLang}`)}`;
-  const response = await axios.get(url, { timeout: REQUEST_TIMEOUT_MS });
+  const response = await axios.get(url, { timeout: FALLBACK_TIMEOUT_MS });
   if (
     response.data?.responseStatus === 200 &&
     typeof response.data?.responseData?.translatedText === "string" &&
@@ -66,19 +68,22 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(400).json({ message: "Missing text or target language" });
   }
 
-  const providers = [translateViaGoogle, translateViaLingva, translateViaMyMemory];
-  const errors: string[] = [];
+  const trimmedText = text.trim();
+  const trimmedLang = targetLang.trim();
 
-  for (const translate of providers) {
+  try {
+    const translatedText = await translateViaGoogle(trimmedText, trimmedLang);
+    return res.status(200).json({ translatedText });
+  } catch (googleErr) {
     try {
-      const translatedText = await translate(text.trim(), targetLang.trim());
+      const translatedText = await Promise.any([
+        translateViaLingva(trimmedText, trimmedLang),
+        translateViaMyMemory(trimmedText, trimmedLang),
+      ]);
       return res.status(200).json({ translatedText });
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      errors.push(message);
+    } catch (fallbackErr) {
+      console.error("All Vercel translation providers failed:", googleErr, fallbackErr);
+      return res.status(502).json({ message: "Translation failed across all providers" });
     }
   }
-
-  console.error("All Vercel translation providers failed:", errors);
-  return res.status(502).json({ message: "Translation failed across all providers" });
 }
