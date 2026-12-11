@@ -111,30 +111,87 @@ export const editcomment = async (req, res) => {
   );
   res.status(200).json(updated);
 };
+const TRANSLATE_TIMEOUT_MS = 6000;
+const TRANSLATE_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+function inferSourceLang(text, targetLang) {
+  if (/[\u0B80-\u0BFF]/.test(text)) return "ta";
+  if (/[\u0900-\u097F]/.test(text)) return "hi";
+  if (/[\u0600-\u06FF]/.test(text)) return "ar";
+  if (/[\u4E00-\u9FFF]/.test(text)) return "zh-CN";
+  if (/[\u0400-\u04FF]/.test(text)) return "ru";
+  return targetLang === "en" ? "es" : "en";
+}
+
 /* ===========================
    TRANSLATE COMMENT
 =========================== */
 export const translateComment = async (req, res) => {
-  try {
-    const { text, targetLang } = req.body;
-    
-    // Dynamically import axios to prevent any missing global import issues at the top of the file
-    const axios = (await import('axios')).default;
-    
-    const response = await axios.get(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${targetLang}&dt=t&q=${encodeURIComponent(text)}`, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-      }
-    });
-    
-    if (response.data && response.data[0]) {
-      const translatedText = response.data[0].map((item) => item[0]).join("");
-      res.status(200).json({ translatedText });
-    } else {
-      throw new Error("Invalid response format from translation API");
-    }
-  } catch (error) {
-    console.error("Translation blocked by API provider:", error.message);
-    res.status(500).json({ message: "Translation failed" });
+  const { text, targetLang } = req.body ?? {};
+  if (typeof text !== "string" || !text.trim() || typeof targetLang !== "string" || !targetLang.trim()) {
+    return res.status(400).json({ message: "Missing text or target language" });
   }
+
+  const trimmedText = text.trim();
+  const trimmedLang = targetLang.trim();
+  const axios = (await import("axios")).default;
+
+  const providers = [
+    async () => {
+      const response = await axios.get(
+        `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(trimmedLang)}&dt=t&q=${encodeURIComponent(trimmedText)}`,
+        {
+          timeout: TRANSLATE_TIMEOUT_MS,
+          headers: { "User-Agent": TRANSLATE_USER_AGENT },
+        }
+      );
+      if (Array.isArray(response.data?.[0])) {
+        const translated = response.data[0]
+          .map((item) => (Array.isArray(item) && typeof item[0] === "string" ? item[0] : ""))
+          .join("");
+        if (translated) return translated;
+      }
+      throw new Error("Invalid Google Translate response");
+    },
+    async () => {
+      const response = await axios.get(
+        `https://lingva.ml/api/v1/auto/${encodeURIComponent(trimmedLang)}/${encodeURIComponent(trimmedText)}`,
+        { timeout: TRANSLATE_TIMEOUT_MS }
+      );
+      if (typeof response.data?.translation === "string" && response.data.translation) {
+        return response.data.translation;
+      }
+      throw new Error("Invalid Lingva response");
+    },
+    async () => {
+      const sourceLang = inferSourceLang(trimmedText, trimmedLang);
+      if (sourceLang === trimmedLang) return trimmedText;
+      const response = await axios.get(
+        `https://api.mymemory.translated.net/get?q=${encodeURIComponent(trimmedText)}&langpair=${encodeURIComponent(`${sourceLang}|${trimmedLang}`)}`,
+        { timeout: TRANSLATE_TIMEOUT_MS }
+      );
+      if (
+        response.data?.responseStatus === 200 &&
+        typeof response.data?.responseData?.translatedText === "string" &&
+        response.data.responseData.translatedText
+      ) {
+        return response.data.responseData.translatedText;
+      }
+      throw new Error("Invalid MyMemory response");
+    },
+  ];
+
+  const errors = [];
+  for (const translate of providers) {
+    try {
+      const translatedText = await translate();
+      return res.status(200).json({ translatedText });
+    } catch (error) {
+      errors.push(error?.message || String(error));
+    }
+  }
+
+  console.error("All translation providers failed:", errors);
+  return res.status(500).json({ message: "Translation failed" });
 };

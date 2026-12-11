@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import axios from "axios";
 import { Avatar, AvatarFallback } from "./ui/avatar";
 import { Textarea } from "./ui/textarea";
 import { Button } from "./ui/button";
@@ -101,14 +102,22 @@ const Comments = ({ videoId }: { videoId: string }) => {
   const handleTranslate = async (text: string, lang: string, commentId: string) => {
     if (!lang) return;
     try {
-      const res = await axiosInstance.post("/comment/translate", {
+      const res = await axios.post("/api/translate", {
         text,
         targetLang: lang,
       });
       setTranslations((prev) => ({ ...prev, [commentId]: res.data.translatedText }));
-    } catch (error) {
-      console.error("Translation failed", error);
-      alert("Translation failed");
+    } catch (vercelErr) {
+      try {
+        const res = await axiosInstance.post("/comment/translate", {
+          text,
+          targetLang: lang,
+        });
+        setTranslations((prev) => ({ ...prev, [commentId]: res.data.translatedText }));
+      } catch (backendErr) {
+        console.error("Translation failed", vercelErr, backendErr);
+        alert("Translation failed");
+      }
     }
   };
 
